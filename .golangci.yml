@@ -1,0 +1,46 @@
+version: "2"
+
+run:
+  relative-path-mode: gomod
+
+formatters:
+  enable:
+    - gci
+    - gofmt
+
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exhaustive
+    - modernize
+    - nilerr
+    - nilnil
+    - noctx
+    - revive
+    - rowserrcheck
+    - staticcheck
+    - sqlclosecheck
+    - unconvert
+    - unparam
+
+  settings:
+    revive:
+      enable-default-rules: true
+      rules:
+        - name: var-naming
+          disabled: true
+        - name: exported
+          disabled: true
+    exhaustive:
+      default-signifies-exhaustive: true

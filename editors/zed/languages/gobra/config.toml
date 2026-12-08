@@ -1,0 +1,3 @@
+name = "Gobra"
+path_suffixes = ["gobra"]
+line_comments = ["// "]
