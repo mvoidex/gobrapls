@@ -1,0 +1,9 @@
+package sync
+
+preserves R()
+func Task(ghost R pred())
+
+// Model for one Go call followed by Wait. The implementation is provided by Go.
+requires wg.WaitGroupP() && !wg.WaitMode() && R() && f implements Task{R}
+ensures wg.WaitGroupP() && wg.WaitMode() && wg.Token(R)
+func (wg *WaitGroup) Go(f func(), ghost R pred())

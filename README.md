@@ -33,4 +33,8 @@ Run `gobrapls install` once to install GobraTools and Java. The Mage target inst
 
 Files ending in `.gobra` use the Gobra server automatically. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
 
-(TODO)
+### Project-local Gobra specifications
+
+If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For a CLI verification, pass `-I specs` from the module root. Gobra selects an entire package from the first matching directory; local specs are not merged with the built-in ones.
+
+[`specs/sync`](specs/sync) includes the `mutex.gobra` and `waitgroup.gobra` stubs from GobraTools v3.1.2 and adds a trusted specification for `sync.WaitGroup.Go`. It models one `Go` followed by `Wait`, not multiple concurrent submissions. See [`ExampleConnection_Run`](internal/example/example_test.go) for the callback proof and resource transfer.

@@ -104,7 +104,7 @@ func moduleFor(dir string) (string, []string) {
 					if unquoted, err := strconv.Unquote(name); err == nil {
 						name = unquoted
 					}
-					return name, []string{dir}
+					return name, moduleIncludes(dir)
 				}
 			}
 			if err := scanner.Err(); err != nil {
@@ -123,6 +123,15 @@ func moduleFor(dir string) (string, []string) {
 		roots = append(roots, cwd)
 	}
 	return "", roots
+}
+
+func moduleIncludes(root string) []string {
+	roots := []string{root}
+	specs := filepath.Join(root, "specs")
+	if info, err := os.Stat(specs); err == nil && info.IsDir() {
+		roots = append(roots, specs)
+	}
+	return roots
 }
 
 func (v verification) request(z3, boogie string) message {
