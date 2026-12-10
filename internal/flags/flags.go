@@ -22,16 +22,30 @@ func run(ctx context.Context, args []string, cmds []*CmdDef) error {
 		return unknownCommandErr(args)
 	}
 
-	fs := cmd.fs
-	fs.Usage = func() { printUsage(cmd, cmds) }
+	fs := flag.NewFlagSet(strings.Join(cmd.name, " "), flag.ContinueOnError)
+	fs.Usage = func() { printUsage(fs, cmd, cmds) }
+	for _, p := range cmd.args {
+		p.reset()
+	}
+	for _, p := range cmd.flags {
+		p.Register(fs)
+	}
 	if err := fs.Parse(args[len(cmd.name):]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if fs.NArg() != 0 {
-		return unexpectedArgErr(cmd)
+	values := fs.Args()
+	if len(values) > len(cmd.args) {
+		return unexpectedArgErr(cmd, values[len(cmd.args):])
+	}
+	for i, value := range values {
+		p := cmd.args[i]
+		if err := p.Parse(value); err != nil {
+			name, _ := p.usage()
+			return fmt.Errorf("invalid argument %s: %w", name, err)
+		}
 	}
 	if cmd.On == nil {
 		return fmt.Errorf("no action defined for command %q", fs.Name())
@@ -40,38 +54,25 @@ func run(ctx context.Context, args []string, cmds []*CmdDef) error {
 }
 
 type CmdDef struct {
-	name []string
-	fs   *flag.FlagSet
-	help string
-	On   func(context.Context) error
+	name  []string
+	help  string
+	args  []Arg
+	flags []Arg
+	On    func(context.Context) error
 }
-
-type Arg interface {
-	setFlag(fs *flag.FlagSet)
-}
-
-type Flag struct {
-	To   *bool
-	Name string
-	Def  bool
-	Help string
-}
-
-var _ Arg = Flag{}
-
-func (f Flag) setFlag(fs *flag.FlagSet) { fs.BoolVar(f.To, f.Name, f.Def, f.Help) }
 
 func Cmd(name ...string) *CmdDef {
-	return &CmdDef{
-		name: name,
-		fs:   flag.NewFlagSet(strings.Join(name, " "), flag.ContinueOnError),
-	}
+	return &CmdDef{name: name}
 }
 
-func (c *CmdDef) Flags(as ...Arg) *CmdDef {
-	for _, a := range as {
-		a.setFlag(c.fs)
-	}
+// Args binds positionals in declaration order. Omitted arguments keep their defaults.
+func (c *CmdDef) Args(params ...Arg) *CmdDef {
+	c.args = append(c.args, params...)
+	return c
+}
+
+func (c *CmdDef) Flags(params ...Arg) *CmdDef {
+	c.flags = append(c.flags, params...)
 	return c
 }
 
@@ -93,17 +94,26 @@ func bestMatch(args []string, cmds []*CmdDef) *CmdDef {
 	return best
 }
 
-func printUsage(cmd *CmdDef, cmds []*CmdDef) {
+func printUsage(fs *flag.FlagSet, cmd *CmdDef, cmds []*CmdDef) {
 	prog := filepath.Base(os.Args[0])
-	out := cmd.fs.Output()
+	out := fs.Output()
 	_, _ = fmt.Fprintln(out, "Usage:")
 	for _, c := range cmds {
 		if len(cmd.name) == 0 || slices.Equal(c.name, cmd.name) {
-			_, _ = fmt.Fprintf(out, "  %s\t— %s\n", strings.TrimSpace(prog+" "+c.fs.Name()), c.help)
+			usage := append([]string{prog}, c.name...)
+			for _, p := range c.args {
+				name, _ := p.usage()
+				usage = append(usage, "["+name+"]")
+			}
+			_, _ = fmt.Fprintf(out, "  %s\t— %s\n", strings.Join(usage, " "), c.help)
 		}
 	}
+	for _, p := range cmd.args {
+		name, help := p.usage()
+		_, _ = fmt.Fprintf(out, "  %s\t%s\n", name, help)
+	}
 	_, _ = fmt.Fprintln(out, "  -help\tshow help")
-	cmd.fs.PrintDefaults()
+	fs.PrintDefaults()
 }
 
 func unknownCommandErr(args []string) error {
@@ -113,9 +123,12 @@ func unknownCommandErr(args []string) error {
 	return fmt.Errorf("unknown command %q", args[0])
 }
 
-func unexpectedArgErr(cmd *CmdDef) error {
+func unexpectedArgErr(cmd *CmdDef, args []string) error {
 	if len(cmd.name) == 0 {
-		return unknownCommandErr(cmd.fs.Args())
+		if len(cmd.args) == 0 {
+			return unknownCommandErr(args)
+		}
+		return fmt.Errorf("unexpected argument %q", args[0])
 	}
-	return fmt.Errorf("%s: unexpected argument %q", cmd.fs.Name(), cmd.fs.Arg(0))
+	return fmt.Errorf("%s: unexpected argument %q", strings.Join(cmd.name, " "), args[0])
 }

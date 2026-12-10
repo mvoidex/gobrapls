@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"gobrapls/internal/flags"
+	"gobrapls/internal/gobra"
 	"gobrapls/internal/install"
 	"gobrapls/internal/relay"
 )
@@ -28,17 +29,31 @@ func run() error {
 	defer stop()
 
 	var reinstall bool
+	var target string
 
 	return flags.Run(
 		ctx,
 		flags.Cmd().Help("run LSP").Action(lspServe),
-		flags.Cmd("install").Flags(flags.Flag{To: &reinstall, Name: "reinstall", Help: "force install"}).
+		flags.Cmd("check").Args(flags.Path(&target, "path", "package directory or a single .go or .gobra file", ".")).
+			Help("verify a file or package (defaults to the current directory)").
+			Action(func(ctx context.Context) error {
+				return runCheck(ctx, target)
+			}),
+		flags.Cmd("install").Flags(flags.Flag(&reinstall, "reinstall", "force install")).
 			Help("install dependencies (Java, GobraTools)").
 			Action(func(ctx context.Context) error {
 				return runInstall(ctx, reinstall)
 			}),
 		flags.Cmd("uninstall").Help("remove dependencies").Action(runUninstall),
 	)
+}
+
+func runCheck(ctx context.Context, target string) error {
+	tools, err := install.Locate()
+	if err != nil {
+		return err
+	}
+	return gobra.Check(ctx, tools, target)
 }
 
 func lspServe(ctx context.Context) error {

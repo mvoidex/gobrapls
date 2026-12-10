@@ -6,7 +6,19 @@ mage install
 
 ## Usage
 
-Run `gobrapls install` once to install GobraTools and Java. The Mage target installs the `gobrapls` executable in `~/.local/bin`.
+Run `gobrapls install` once to install GobraTools and Java. The Mage target installs the `gobrapls` executable in `~/.local/bin`. Both the CLI and the language server use `go` from `PATH` to locate the module and its sources.
+
+### Command line
+
+```nu
+gobrapls check
+gobrapls check ./internal/example
+gobrapls check ./internal/example/example.go
+```
+
+`check` runs Gobra once and prints its diagnostics. The exit code is zero on success and nonzero on failure. It uses the Java, Gobra and Z3 installed by `gobrapls install`.
+
+A directory selects the package's non-test sources. The default is the current directory. A path to a `.go` or `.gobra` file verifies just that file, including when the filename ends in `_test.go` or `_test.gobra`. Imports use the module root and its `specs/` directory in both cases.
 
 ### Zed
 
@@ -31,10 +43,10 @@ Run `gobrapls install` once to install GobraTools and Java. The Mage target inst
    }
    ```
 
-Files ending in `.gobra` use the Gobra server automatically. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
+Files ending in `.gobra` use the Gobra server automatically. Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
 
 ### Project-local Gobra specifications
 
-If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For a CLI verification, pass `-I specs` from the module root. Gobra selects an entire package from the first matching directory; local specs are not merged with the built-in ones.
+If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For example, put declarations for `example.org/lib/queue` under `specs/example.org/lib/queue/` in `.gobra` files with the library's package name. When invoking Gobra directly, add `specs` to the `-I` paths from the module root (or use an absolute path). Gobra loads the whole imported package from the first matching directory.
 
 [`specs/sync`](specs/sync) includes the `mutex.gobra` and `waitgroup.gobra` stubs from GobraTools v3.1.2 and adds a trusted specification for `sync.WaitGroup.Go`. It models one `Go` followed by `Wait`, not multiple concurrent submissions. See [`ExampleConnection_Run`](internal/example/example_test.go) for the callback proof and resource transfer.

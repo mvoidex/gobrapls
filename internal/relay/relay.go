@@ -10,13 +10,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"gobrapls/internal/gobra"
 	"gobrapls/internal/install"
 )
 
@@ -56,21 +55,11 @@ func announcedPort(stdout io.Reader) <-chan string {
 }
 
 func Run(ctx context.Context, tools install.Tools) error {
-	// The bundled logback configuration opens logger.log with append=false.
-	// Give each JVM its own working directory to keep editor projects intact.
-	workDir, err := os.MkdirTemp("", "gobrapls-")
+	cmd, cleanup, err := gobra.Command(ctx, tools.Java, "-jar", tools.Server, "--port", "0")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := os.RemoveAll(workDir); err != nil {
-			slog.Warn("Cannot remove JVM working directory", "path", workDir, "error", err)
-		}
-	}()
-	cmd := exec.CommandContext(ctx, tools.Java, "-Xss128m", "-jar", tools.Server, "--port", "0")
-	cmd.Dir = workDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stderr = os.Stderr
+	defer cleanup()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -80,7 +69,7 @@ func Run(ctx context.Context, tools install.Tools) error {
 	}
 	defer func() {
 		// Also reap Z3 processes if the editor disappears mid-verification.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Cancel()
 		_ = cmd.Wait()
 	}()
 	var port string
@@ -125,7 +114,7 @@ func Run(ctx context.Context, tools install.Tools) error {
 			if e.server {
 				err = s.fromServer(e.msg)
 			} else {
-				err = s.fromEditor(e.msg)
+				err = s.fromEditor(ctx, e.msg)
 			}
 			if err != nil {
 				return err
@@ -140,7 +129,7 @@ type session struct {
 	initializeID   any
 	verifying      bool
 	stopping       bool
-	pending        []verification
+	pending        []gobra.Package
 }
 
 func object(parent message, key string) message {
@@ -152,7 +141,7 @@ func object(parent message, key string) message {
 	return obj
 }
 
-func (s *session) fromEditor(msg message) error {
+func (s *session) fromEditor(ctx context.Context, msg message) error {
 	method, _ := msg["method"].(string)
 	// Namespace client string IDs (and their cancellations). Numeric IDs pass
 	// through. Server-initiated requests and their responses use the other direction.
@@ -181,12 +170,12 @@ func (s *session) fromEditor(msg message) error {
 	if path == "" {
 		return nil
 	}
-	check, err := packageToVerify(path)
+	check, err := gobra.PackageForFile(ctx, path)
 	if err != nil {
 		slog.Error("Cannot collect package files", "file", path, "error", err)
 		return nil
 	}
-	if !slices.ContainsFunc(s.pending, func(v verification) bool { return slices.Equal(v.files, check.files) }) {
+	if !slices.ContainsFunc(s.pending, func(p gobra.Package) bool { return slices.Equal(p.Files, check.Files) }) {
 		s.pending = append(s.pending, check)
 	}
 	return s.startNext()
@@ -199,7 +188,7 @@ func (s *session) startNext() error {
 	check := s.pending[0]
 	s.pending = s.pending[1:]
 	s.verifying = true
-	return writeMessage(s.server, check.request(s.z3, s.boogie))
+	return writeMessage(s.server, verifyRequest(check, s.z3, s.boogie))
 }
 
 func (s *session) fromServer(msg message) error {
