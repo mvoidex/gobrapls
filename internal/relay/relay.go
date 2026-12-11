@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -210,32 +208,10 @@ func (s *session) fromEditor(ctx context.Context, msg message) error {
 	if err := writeMessage(s.server, msg); err != nil {
 		return err
 	}
-	if method != "textDocument/didSave" || s.stopping {
-		return nil
+	if method == "textDocument/didSave" {
+		return s.verifyOnSave(ctx, params)
 	}
-	path := savedPath(msg)
-	if path == "" {
-		return nil
-	}
-	check, err := gobra.PackageForFile(ctx, path)
-	if err != nil {
-		slog.Error("Cannot collect package files", "file", path, "error", err)
-		return nil
-	}
-	if !slices.ContainsFunc(s.pending, func(p gobra.Package) bool { return slices.Equal(p.Files, check.Files) }) {
-		s.pending = append(s.pending, check)
-	}
-	return s.startNext()
-}
-
-func (s *session) startNext() error {
-	if s.verifying || s.stopping || len(s.pending) == 0 {
-		return nil
-	}
-	check := s.pending[0]
-	s.pending = s.pending[1:]
-	s.verifying = true
-	return writeMessage(s.server, verifyRequest(check, s.z3, s.boogie))
+	return nil
 }
 
 func (s *session) fromServer(msg message) error {
@@ -255,14 +231,6 @@ func (s *session) fromServer(msg message) error {
 		msg["id"] = strings.TrimPrefix(str, editorPrefix)
 	}
 	return writeMessage(s.editor, msg)
-}
-
-func (s *session) finishVerification(reply message) error {
-	s.verifying = false
-	if rpcErr := reply["error"]; rpcErr != nil {
-		slog.Error("Gobra verification request failed", "error", rpcErr)
-	}
-	return s.startNext()
 }
 
 func addRelayCapabilities(reply message) {
