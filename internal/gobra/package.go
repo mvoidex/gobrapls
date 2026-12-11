@@ -31,7 +31,8 @@ func PackageForFile(ctx context.Context, path string) (Package, error) {
 	if err != nil {
 		return Package{}, err
 	}
-	return withModule(ctx, dir, sources.filesForSave(path), sources.listed.Module)
+	filesToVerify := sources.filesForSave(path)
+	return withModule(ctx, dir, filesToVerify, sources.listed.Module)
 }
 
 func packageForDirectory(ctx context.Context, dir string) (Package, error) {
@@ -80,6 +81,9 @@ func (s packageSources) nonTestFiles() []string {
 	return files
 }
 
+// filesForSave returns the sorted paths to verify when selected is saved.
+// It includes selected even if discovery omitted it. Siblings must share its
+// package name, and test siblings are included only when selected is a test.
 func (s packageSources) filesForSave(selected string) []string {
 	files := []string{selected}
 	name := packageName(selected)
@@ -99,11 +103,14 @@ func (s packageSources) filesForSave(selected string) []string {
 	return files
 }
 
+// withModule returns the selected files with their module name and import
+// search paths. If module.Dir is empty, it looks up the module containing dir.
+// Imports use the module root and its optional specs subdirectory. Outside a
+// module, the search paths are dir and the working directory when available.
 func withModule(ctx context.Context, dir string, files []string, module goModule) (Package, error) {
-	// go list . omits Module in directories containing only .gobra files.
-	// Query the containing module on its own since go list -m in a workspace
-	// lists all workspace modules. A single-file check uses this lookup too.
 	if module.Dir == "" {
+		// go list . omits Module in .gobra-only directories. Disable workspace
+		// mode so go list -m reports only the module containing dir.
 		if err := goList(ctx, dir, "on", &module, "-m", "-json"); err != nil {
 			return Package{}, err
 		}
