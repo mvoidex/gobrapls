@@ -245,31 +245,47 @@ func (s *session) fromServer(msg message) error {
 	}
 	id := msg["id"]
 	if id == verifyID {
-		s.verifying = false
-		if rpcErr := msg["error"]; rpcErr != nil {
-			slog.Error("Gobra verification request failed", "error", rpcErr)
-		}
-		return s.startNext()
+		return s.finishVerification(msg)
 	}
 	if id != nil && id == s.initializeID {
 		s.initializeID = nil
-		if result, ok := msg["result"].(message); ok {
-			caps := object(result, "capabilities")
-			caps["semanticTokensProvider"] = message{
-				"documentSelector": []message{{"language": "go"}},
-				"legend":           message{"tokenTypes": tokenTypes, "tokenModifiers": []string{"defaultLibrary"}},
-				"full":             true,
-			}
-			sync, ok := caps["textDocumentSync"].(message)
-			if !ok {
-				sync = message{"openClose": true, "change": caps["textDocumentSync"]}
-				caps["textDocumentSync"] = sync
-			}
-			sync["save"] = true
-		}
+		addRelayCapabilities(msg)
 	}
 	if str, ok := id.(string); ok {
 		msg["id"] = strings.TrimPrefix(str, editorPrefix)
 	}
 	return writeMessage(s.editor, msg)
+}
+
+func (s *session) finishVerification(reply message) error {
+	s.verifying = false
+	if rpcErr := reply["error"]; rpcErr != nil {
+		slog.Error("Gobra verification request failed", "error", rpcErr)
+	}
+	return s.startNext()
+}
+
+func addRelayCapabilities(reply message) {
+	result, ok := reply["result"].(message)
+	if !ok {
+		return
+	}
+	caps := object(result, "capabilities")
+	caps["semanticTokensProvider"] = message{
+		"documentSelector": []message{{"language": "go"}},
+		"legend":           message{"tokenTypes": tokenTypes, "tokenModifiers": []string{"defaultLibrary"}},
+		"full":             true,
+	}
+	caps["textDocumentSync"] = syncOptionsWithSave(caps["textDocumentSync"])
+}
+
+// syncOptionsWithSave enables save notifications in the server's options,
+// expanding a bare change kind to an options object when needed.
+func syncOptionsWithSave(sync any) message {
+	options, ok := sync.(message)
+	if !ok {
+		options = message{"openClose": true, "change": sync}
+	}
+	options["save"] = true
+	return options
 }
