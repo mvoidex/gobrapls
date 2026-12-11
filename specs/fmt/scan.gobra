@@ -1,0 +1,8 @@
+package fmt
+
+trusted
+func Sscanf(str string, format string, a ...any) (n int, err error)
+
+trusted
+ensures err != nil
+func Errorf(format string, a ...any) (err error)

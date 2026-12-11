@@ -1,6 +1,9 @@
 package example
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+)
 
 func ExampleConnection() {
 	conn := New()
@@ -34,4 +37,13 @@ func ExampleConnection_Run() {
 	// @ unfold openConn{&conn}()
 	conn.Run()
 	conn.Close()
+}
+
+func ExampleConfig() {
+	cfg := Config{value: "123"} // @ addressable: cfg
+	err := cfg.Validate()       // uncomment to gobra error
+	if err != nil {
+		return
+	}
+	fmt.Println(cfg.Num())
 }

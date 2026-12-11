@@ -1,0 +1,4 @@
+package fmt
+
+trusted
+func Println(a ...any) (n int, err error)

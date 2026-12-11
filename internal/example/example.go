@@ -28,3 +28,28 @@ func (conn *Connection) Run() {
 func logMessage(s string) {
 	fmt.Println(s)
 }
+
+type Config struct {
+	value string
+	// @ ghost validated bool
+}
+
+// @ preserves acc(c)
+// @ ensures err != nil || c.validated == true
+func (c *Config) Validate() (err error) {
+	var num int // @ addressable: num
+	_, err = fmt.Sscanf(c.value, "%d", &num)
+	if err != nil {
+		// @ c.validated = false
+		return fmt.Errorf("invalid config value: %s", c.value)
+	}
+	// @ c.validated = true
+	return nil
+}
+
+// @ requires c.validated == true
+func (c Config) Num() int {
+	var num int // @ addressable: num
+	_, _ = fmt.Sscanf(c.value, "%d", &num)
+	return num
+}
