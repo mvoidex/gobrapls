@@ -1,3 +1,4 @@
 name = "Gobra"
+grammar = "gobra"
 path_suffixes = ["gobra"]
 line_comments = ["// "]

@@ -1,12 +1,16 @@
 id = "gobrapls"
 name = "Gobra"
-version = "0.1.0"
+version = "0.2.0"
 schema_version = 1
-description = "Verify Go and Gobra files with a locally installed gobrapls."
+description = "Highlight Gobra and verify Go and Gobra files with gobrapls."
 languages = ["languages/gobra"]
 
 [lib]
 version = "0.7.0"
+
+[grammars.gobra]
+repository = "https://github.com/HSMF/tree-sitter-gobra"
+rev = "fc0d8be6169ef296b031e65a8d9ebcad6a974cdf"
 
 [language_servers.gobrapls]
 name = "gobrapls"

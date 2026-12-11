@@ -1,3 +1,4 @@
 /.zed
 /build
 /editors/zed/adapter/target
+/editors/zed/grammars/

@@ -22,14 +22,15 @@ A directory selects the package's non-test sources. The default is the current d
 
 ### Zed
 
-1. Open the command palette with `Cmd-Shift-P`, run `zed: install dev extension`, and select the [editors/zed](editors/zed) directory from this checkout. Keep that directory available to Zed. It contains the compiled extension.
-2. Open the Go project you want to verify. Run `zed: open project settings file` and add `gobrapls` to the Go language servers in `.zed/settings.json`. If you already have a list, add `gobrapls` to it.
+1. Open the command palette with `Cmd-Shift-P`, run `zed: install dev extension`, and select the [editors/zed](editors/zed) directory from this checkout. Keep that directory available to Zed. It contains the compiled LSP adapter. Zed downloads and builds the pinned Tree-sitter grammar on first install, fetching its WASI SDK as needed.
+2. Open the Go project you want to verify. Run `zed: open project settings file` and add `gobrapls` after `gopls` in the Go language servers in `.zed/settings.json`. This gives Gobra tokens priority inside annotations when both servers highlight a comment. Use `combined` semantic tokens for Go to overlay annotation highlighting on Go syntax.
 
    ```json
    {
      "languages": {
        "Go": {
-         "language_servers": ["gopls", "gobrapls", "..."]
+         "language_servers": ["gopls", "gobrapls", "..."],
+         "semantic_tokens": "combined"
        }
      }
    }
@@ -43,7 +44,9 @@ A directory selects the package's non-test sources. The default is the current d
    }
    ```
 
-Files ending in `.gobra` use the Gobra server automatically. Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
+Files ending in `.gobra` use Tree-sitter highlighting and the Gobra server automatically. In `.go` files, `gobrapls` highlights individual tokens inside `//@ …`, `// @ …` and `/*@ … @*/` as you type. If a global `full` semantic token setting hides the colors in `.gobra`, set `languages.Gobra.semantic_tokens` to `combined` to keep Tree-sitter highlighting active.
+
+Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
 
 ### Project-local Gobra specifications
 

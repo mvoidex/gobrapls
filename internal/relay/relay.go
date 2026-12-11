@@ -91,7 +91,10 @@ func Run(ctx context.Context, tools install.Tools) error {
 	defer func() { _ = conn.Close() }()
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
-	s := session{editor: os.Stdout, server: conn, z3: tools.Z3, boogie: tools.Boogie}
+	s := session{
+		editor: os.Stdout, server: conn, z3: tools.Z3, boogie: tools.Boogie,
+		documents: make(goDocuments),
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	events := make(chan event)
@@ -130,6 +133,7 @@ type session struct {
 	verifying      bool
 	stopping       bool
 	pending        []gobra.Package
+	documents      goDocuments
 }
 
 func object(parent message, key string) message {
@@ -143,6 +147,12 @@ func object(parent message, key string) message {
 
 func (s *session) fromEditor(ctx context.Context, msg message) error {
 	method, _ := msg["method"].(string)
+	params, _ := msg["params"].(message)
+	if method == "textDocument/semanticTokens/full" {
+		return writeMessage(s.editor, message{
+			"jsonrpc": "2.0", "id": msg["id"], "result": s.documents.tokens(params),
+		})
+	}
 	// Namespace client string IDs (and their cancellations). Numeric IDs pass
 	// through. Server-initiated requests and their responses use the other direction.
 	if id, ok := msg["id"].(string); ok && method != "" {
@@ -152,6 +162,8 @@ func (s *session) fromEditor(ctx context.Context, msg message) error {
 	case "initialize":
 		s.initializeID = msg["id"]
 		object(object(msg, "params"), "initializationOptions")["protocolVersion"] = protocolVersion
+	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose":
+		s.documents.update(method, params)
 	case "$/cancelRequest":
 		params := object(msg, "params")
 		if id, ok := params["id"].(string); ok {
@@ -208,6 +220,11 @@ func (s *session) fromServer(msg message) error {
 		s.initializeID = nil
 		if result, ok := msg["result"].(message); ok {
 			caps := object(result, "capabilities")
+			caps["semanticTokensProvider"] = message{
+				"documentSelector": []message{{"language": "go"}},
+				"legend":           message{"tokenTypes": tokenTypes, "tokenModifiers": []string{"defaultLibrary"}},
+				"full":             true,
+			}
 			sync, ok := caps["textDocumentSync"].(message)
 			if !ok {
 				sync = message{"openClose": true, "change": caps["textDocumentSync"]}
