@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
-	"unicode/utf8"
 )
 
 // goDocuments mirrors the editor's open Go buffers. Gobra still receives its
@@ -41,18 +40,21 @@ func (docs goDocuments) update(method string, params message) {
 		}
 	case "textDocument/didChange":
 		buf, open := docs[uri]
-		if !open {
-			return
+		if open {
+			changes, _ := params["contentChanges"].([]any)
+			docs[uri] = buf.applyChanges(changes)
 		}
-		changes, _ := params["contentChanges"].([]any)
-		for _, raw := range changes {
-			change, _ := raw.(message)
-			buf = buf.applyChange(change)
-		}
-		docs[uri] = buf
 	case "textDocument/didClose":
 		delete(docs, uri)
 	}
+}
+
+func (buf goBuffer) applyChanges(changes []any) goBuffer {
+	for _, raw := range changes {
+		change, _ := raw.(message)
+		buf = buf.applyChange(change)
+	}
+	return buf
 }
 
 func (buf goBuffer) applyChange(change message) goBuffer {
@@ -85,28 +87,42 @@ func editOffset(text string, position any) (int, bool) {
 	if !lineOK || !columnOK {
 		return 0, false
 	}
+	start := lineStart(text, line)
+	columnBytes, ok := columnOffset(text[start:], column)
+	if !ok {
+		return 0, false
+	}
+	return start + columnBytes, true
+}
+
+func lineStart(text string, line int) int {
 	offset := 0
 	for range line {
 		newline := strings.IndexAny(text[offset:], "\r\n")
 		if newline < 0 {
-			return len(text), true
+			return len(text)
 		}
 		offset += newline + 1
 		if text[offset-1] == '\r' && strings.HasPrefix(text[offset:], "\n") {
 			offset++
 		}
 	}
-	for _, r := range text[offset:] {
+	return offset
+}
+
+// Columns beyond the line clamp to its end. Half a surrogate pair has no
+// corresponding byte boundary in the original UTF-8 string.
+func columnOffset(text string, column int) (int, bool) {
+	for offset, r := range text {
 		if column == 0 || r == '\n' || r == '\r' {
-			break
+			return offset, true
 		}
 		column -= utf16.RuneLen(r)
 		if column < 0 {
 			return 0, false
 		}
-		offset += utf8.RuneLen(r)
 	}
-	return offset, true
+	return len(text), true
 }
 
 func indexValue(raw any) (int, bool) {

@@ -22,47 +22,81 @@ type Package struct {
 	IncludeDirs []string
 }
 
-// PackageForFile includes siblings in the same package and always submits the
-// selected file, even if its package clause is broken. Gobra reports the error.
+// PackageForFile selects the file and its same-package siblings. It includes
+// test siblings only when the selected file is a test. If the selected file's
+// package clause cannot be read or parsed, Gobra receives just that file.
 func PackageForFile(ctx context.Context, path string) (Package, error) {
-	return collectPackage(ctx, filepath.Dir(path), path)
+	dir := filepath.Dir(path)
+	sources, err := discoverSources(ctx, dir)
+	if err != nil {
+		return Package{}, err
+	}
+	return withModule(ctx, dir, sources.filesForSave(path), sources.listed.Module)
 }
 
-func collectPackage(ctx context.Context, dir, selected string) (Package, error) {
-	listed, err := listGoPackage(ctx, dir)
+func packageForDirectory(ctx context.Context, dir string) (Package, error) {
+	sources, err := discoverSources(ctx, dir)
 	if err != nil {
 		return Package{}, err
 	}
-	specs, err := gobraFiles(dir)
-	if err != nil {
-		return Package{}, err
-	}
-	candidates := slices.Concat(listed.GoFiles, listed.CgoFiles, specs)
-	withTests := isTest(selected)
-	if withTests {
-		candidates = append(candidates, listed.TestGoFiles...)
-		candidates = append(candidates, listed.XTestGoFiles...)
-	}
-	var files []string
-	var name string
-	if selected != "" {
-		name = packageName(selected)
-		files = append(files, selected)
-	}
-	for _, candidate := range candidates {
-		path := filepath.Join(dir, candidate)
-		if path == selected || (isTest(candidate) && !withTests) {
-			continue
-		}
-		if selected == "" || (name != "" && listed.sourcePackage(dir, candidate) == name) {
-			files = append(files, path)
-		}
-	}
+	files := sources.nonTestFiles()
 	if len(files) == 0 {
 		return Package{}, fmt.Errorf("no non-test .go or .gobra files to verify in %s", dir)
 	}
+	return withModule(ctx, dir, files, sources.listed.Module)
+}
+
+// packageSources holds candidate paths, including tests, and the Go metadata
+// used to identify same-package siblings and resolve imports.
+type packageSources struct {
+	listed goPackage
+	paths  []string
+}
+
+func discoverSources(ctx context.Context, dir string) (packageSources, error) {
+	listed, err := listGoPackage(ctx, dir)
+	if err != nil {
+		return packageSources{}, err
+	}
+	specs, err := gobraFiles(dir)
+	if err != nil {
+		return packageSources{}, err
+	}
+	paths := slices.Concat(listed.GoFiles, listed.CgoFiles, specs, listed.TestGoFiles, listed.XTestGoFiles)
+	for i, name := range paths {
+		paths[i] = filepath.Join(dir, name)
+	}
+	return packageSources{listed: listed, paths: paths}, nil
+}
+
+func (s packageSources) nonTestFiles() []string {
+	var files []string
+	for _, path := range s.paths {
+		if !isTest(path) {
+			files = append(files, path)
+		}
+	}
 	slices.Sort(files)
-	return withModule(ctx, dir, files, listed.Module)
+	return files
+}
+
+func (s packageSources) filesForSave(selected string) []string {
+	files := []string{selected}
+	name := packageName(selected)
+	if name == "" {
+		return files
+	}
+	withTests := isTest(selected)
+	for _, path := range s.paths {
+		if path == selected || (!withTests && isTest(path)) {
+			continue
+		}
+		if s.listed.sourcePackage(path) == name {
+			files = append(files, path)
+		}
+	}
+	slices.Sort(files)
+	return files
 }
 
 func withModule(ctx context.Context, dir string, files []string, module goModule) (Package, error) {
@@ -128,12 +162,12 @@ func listGoPackage(ctx context.Context, dir string) (goPackage, error) {
 	return listed, nil
 }
 
-func (p goPackage) sourcePackage(dir, file string) string {
+func (p goPackage) sourcePackage(path string) string {
 	// Go groups its own files unless the package is malformed (e.g. mid-edit).
-	if filepath.Ext(file) == ".gobra" || p.Error != nil {
-		return packageName(filepath.Join(dir, file))
+	if filepath.Ext(path) == ".gobra" || p.Error != nil {
+		return packageName(path)
 	}
-	if isTest(file) && slices.Contains(p.XTestGoFiles, file) {
+	if isTest(path) && slices.Contains(p.XTestGoFiles, filepath.Base(path)) {
 		return p.Name + "_test"
 	}
 	return p.Name

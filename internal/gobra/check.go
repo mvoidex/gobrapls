@@ -9,24 +9,6 @@ import (
 	"gobrapls/internal/install"
 )
 
-func checkInputs(ctx context.Context, target string) (Package, error) {
-	path, err := filepath.Abs(target)
-	if err != nil {
-		return Package{}, err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return Package{}, err
-	}
-	if info.IsDir() {
-		return collectPackage(ctx, path, "")
-	}
-	if ext := filepath.Ext(path); !info.Mode().IsRegular() || (ext != ".go" && ext != ".gobra") {
-		return Package{}, fmt.Errorf("expected a .go or .gobra source file, got %s", path)
-	}
-	return withModule(ctx, filepath.Dir(path), []string{path}, goModule{})
-}
-
 // Check verifies a package or a single source file with the bundled Gobra CLI.
 func Check(ctx context.Context, tools install.Tools, target string) error {
 	pkg, err := checkInputs(ctx, target)
@@ -51,4 +33,22 @@ func Check(ctx context.Context, tools install.Tools, target string) error {
 		return fmt.Errorf("verification failed: %w", err)
 	}
 	return nil
+}
+
+func checkInputs(ctx context.Context, target string) (Package, error) {
+	path, err := filepath.Abs(target)
+	if err != nil {
+		return Package{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Package{}, err
+	}
+	if info.IsDir() {
+		return packageForDirectory(ctx, path)
+	}
+	if ext := filepath.Ext(path); !info.Mode().IsRegular() || (ext != ".go" && ext != ".gobra") {
+		return Package{}, fmt.Errorf("expected a .go or .gobra source file, got %s", path)
+	}
+	return withModule(ctx, filepath.Dir(path), []string{path}, goModule{})
 }
