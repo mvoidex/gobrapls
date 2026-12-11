@@ -25,105 +25,101 @@ const (
 	editorPrefix    = "editor/"
 )
 
-// Gobra writes its port announcement and logs to stdout. Only its TCP stream
-// carries LSP frames. Keep draining stdout after the announcement.
-func announcedPort(stdout io.Reader) <-chan string {
-	result := make(chan string, 1)
-	go func() {
-		defer close(result)
-		r := bufio.NewReader(stdout)
-		for {
-			line, err := r.ReadString('\n')
-			if port, ok := strings.CutPrefix(strings.TrimSpace(line), "<GobraServerPort:"); ok {
-				if port, ok = strings.CutSuffix(port, ">"); ok {
-					if n, err := strconv.ParseUint(port, 10, 16); err == nil && n > 0 {
-						result <- port
-						_, _ = io.Copy(os.Stderr, r)
-						return
-					}
-				}
-			}
-			if line != "" {
-				fmt.Fprint(os.Stderr, line)
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return result
-}
-
+// Run starts a Gobra server and relays the editor's LSP session over stdio.
 func Run(ctx context.Context, tools install.Tools) error {
-	cmd, cleanup, err := gobra.Command(ctx, tools.Java, "-jar", tools.Server, "--port", "0")
+	stdout, cleanup, err := gobra.Pipe(ctx, tools.Java, "-jar", tools.Server, "--port", "0")
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	stdout, err := cmd.StdoutPipe()
+
+	port, err := waitPort(ctx, stdout, time.Minute)
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start Gobra: %w", err)
-	}
-	defer func() {
-		// Also reap Z3 processes if the editor disappears mid-verification.
-		_ = cmd.Cancel()
-		_ = cmd.Wait()
-	}()
-	var port string
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(time.Minute):
-		return errors.New("timed out waiting for Gobra to announce its TCP port")
-	case port = <-announcedPort(stdout):
-		if port == "" {
-			return errors.New("the Gobra server exited before announcing its TCP port")
-		}
-	}
-	dialer := net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", port))
+	conn, disconnect, err := dialServer(ctx, port)
 	if err != nil {
-		return fmt.Errorf("connect to Gobra: %w", err)
+		return err
 	}
-	defer func() { _ = conn.Close() }()
-	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopClose()
+	defer disconnect()
+
 	s := session{
 		editor: os.Stdout, server: conn, z3: tools.Z3, boogie: tools.Boogie,
 		documents: make(goDocuments),
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	events := make(chan event)
-	go readStream(ctx, os.Stdin, false, events)
-	go readStream(ctx, conn, true, events)
+	return s.serve(ctx, os.Stdin, conn)
+}
+
+// waitPort forwards other stdout lines to stderr for the life of the process.
+// The caller must release the process even if the wait ends early.
+func waitPort(ctx context.Context, stdout io.Reader, timeout time.Duration) (string, error) {
+	ports := make(chan string, 1) // Allow a late announcement after the wait ends.
+	go forwardServerLogs(stdout, os.Stderr, ports)
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(timeout):
+		return "", errors.New("timed out waiting for Gobra to announce its TCP port")
+	case port, ok := <-ports:
+		if !ok {
+			return "", errors.New("the Gobra server exited before announcing its TCP port")
+		}
+		return port, nil
+	}
+}
+
+// Gobra writes the port announcement among its stdout logs. Keep forwarding
+// logs after the first announcement so the server can continue writing.
+func forwardServerLogs(stdout io.Reader, logs io.Writer, ports chan<- string) {
+	defer close(ports)
+	r := bufio.NewReader(stdout)
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case e := <-events:
-			if e.err != nil {
-				if errors.Is(e.err, io.EOF) {
-					if !e.server || s.stopping {
-						return nil
-					}
-					return errors.New("the Gobra server closed the connection unexpectedly")
-				}
-				return e.err
-			}
-			if e.server {
-				err = s.fromServer(e.msg)
-			} else {
-				err = s.fromEditor(ctx, e.msg)
-			}
-			if err != nil {
-				return err
-			}
+		line, err := r.ReadString('\n')
+		if port, ok := parsePort(line); ok {
+			ports <- port
+			_, _ = io.Copy(logs, r)
+			return
+		}
+		if line != "" {
+			_, _ = io.WriteString(logs, line)
+		}
+		if err != nil {
+			return
 		}
 	}
+}
+
+// parsePort recognizes a complete <GobraServerPort:N> line and preserves the decimal spelling of N.
+func parsePort(line string) (string, bool) {
+	value, ok := strings.CutPrefix(strings.TrimSpace(line), "<GobraServerPort:")
+	if !ok {
+		return "", false
+	}
+	port, ok := strings.CutSuffix(value, ">")
+	if !ok {
+		return "", false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "", false
+	}
+	return port, true
+}
+
+// dialServer returns a stream that closes on context cancellation. The caller
+// must disconnect when the session finishes.
+func dialServer(ctx context.Context, port string) (io.ReadWriter, func(), error) {
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to Gobra: %w", err)
+	}
+	closeConn := func() { _ = conn.Close() }
+	stop := context.AfterFunc(ctx, closeConn)
+	return conn, func() {
+		stop()
+		closeConn()
+	}, nil
 }
 
 type session struct {
@@ -134,6 +130,45 @@ type session struct {
 	stopping       bool
 	pending        []gobra.Package
 	documents      goDocuments
+}
+
+// The caller owns the input streams. A pending read finishes when its source closes.
+func (s *session) serve(ctx context.Context, editorIn, serverIn io.Reader) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	events := make(chan event)
+	go readStream(ctx, editorIn, false, events)
+	go readStream(ctx, serverIn, true, events)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case e := <-events:
+			if e.err != nil {
+				return s.streamError(e)
+			}
+			if err := s.forward(ctx, e); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *session) streamError(e event) error {
+	if !errors.Is(e.err, io.EOF) {
+		return e.err
+	}
+	if e.server && !s.stopping {
+		return errors.New("the Gobra server closed the connection unexpectedly")
+	}
+	return nil
+}
+
+func (s *session) forward(ctx context.Context, e event) error {
+	if e.server {
+		return s.fromServer(e.msg)
+	}
+	return s.fromEditor(ctx, e.msg)
 }
 
 func object(parent message, key string) message {
