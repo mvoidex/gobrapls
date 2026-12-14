@@ -1,3 +1,5 @@
+// +gobra
+
 // Package example shows an example of Gobra annotations.
 package example
 

@@ -1,3 +1,5 @@
+// +gobra
+
 package sync
 
 preserves R()

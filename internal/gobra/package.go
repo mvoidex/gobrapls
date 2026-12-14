@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"os"
 	"os/exec"
@@ -22,29 +23,53 @@ type Package struct {
 	IncludeDirs []string
 }
 
-// PackageForFile selects the file and its same-package siblings. It includes
-// test siblings only when the selected file is a test. If the selected file's
-// package clause cannot be read or parsed, Gobra receives just that file.
+// PackageForFile selects verification inputs on save. In an opted-in directory
+// it returns the marked group for the saved package, or an empty [Package] if
+// none applies. Test saves and directories without markers use the saved file
+// and its same-package siblings, including tests only for a test save.
 func PackageForFile(ctx context.Context, path string) (Package, error) {
-	dir := filepath.Dir(path)
-	sources, err := discoverSources(ctx, dir)
+	dir, err := readSourceDirectory(filepath.Dir(path))
+	if err != nil {
+		return Package{}, err
+	}
+	if len(dir.marked) > 0 && !isTest(path) {
+		return dir.markedPackageForSave(ctx, path)
+	}
+	sources, err := dir.allSources(ctx)
 	if err != nil {
 		return Package{}, err
 	}
 	filesToVerify := sources.filesForSave(path)
-	return withModule(ctx, dir, filesToVerify, sources.listed.Module)
+	return withModule(ctx, dir.path, filesToVerify, sources.listed.Module)
 }
 
-func packageForDirectory(ctx context.Context, dir string) (Package, error) {
-	sources, err := discoverSources(ctx, dir)
+// An unmarked save can still trigger its marked package by name. A marked
+// file with a broken package clause belongs to its own group by path.
+func (d sourceDirectory) markedPackageForSave(ctx context.Context, path string) (Package, error) {
+	packages, err := d.markedPackages(ctx)
+	if err != nil {
+		return Package{}, err
+	}
+	name := packageName(path)
+	for _, group := range packages {
+		if group.name == name || slices.Contains(group.inputs.Files, path) {
+			return group.inputs, nil
+		}
+	}
+	return Package{}, nil
+}
+
+// packageForDirectory selects all non-test files in a marker-free directory.
+func packageForDirectory(ctx context.Context, dir sourceDirectory) (Package, error) {
+	sources, err := dir.allSources(ctx)
 	if err != nil {
 		return Package{}, err
 	}
 	files := sources.nonTestFiles()
 	if len(files) == 0 {
-		return Package{}, fmt.Errorf("no non-test .go or .gobra files to verify in %s", dir)
+		return Package{}, fmt.Errorf("no non-test .go or .gobra files to verify in %s", dir.path)
 	}
-	return withModule(ctx, dir, files, sources.listed.Module)
+	return withModule(ctx, dir.path, files, sources.listed.Module)
 }
 
 // packageSources holds candidate paths, including tests, and the Go metadata
@@ -54,18 +79,14 @@ type packageSources struct {
 	paths  []string
 }
 
-func discoverSources(ctx context.Context, dir string) (packageSources, error) {
-	listed, err := listGoPackage(ctx, dir)
+func (d sourceDirectory) allSources(ctx context.Context) (packageSources, error) {
+	listed, err := listGoPackage(ctx, d.path)
 	if err != nil {
 		return packageSources{}, err
 	}
-	specs, err := gobraFiles(dir)
-	if err != nil {
-		return packageSources{}, err
-	}
-	paths := slices.Concat(listed.GoFiles, listed.CgoFiles, specs, listed.TestGoFiles, listed.XTestGoFiles)
+	paths := slices.Concat(listed.GoFiles, listed.CgoFiles, d.gobraFiles, listed.TestGoFiles, listed.XTestGoFiles)
 	for i, name := range paths {
-		paths[i] = filepath.Join(dir, name)
+		paths[i] = filepath.Join(d.path, name)
 	}
 	return packageSources{listed: listed, paths: paths}, nil
 }
@@ -82,8 +103,9 @@ func (s packageSources) nonTestFiles() []string {
 }
 
 // filesForSave returns the sorted paths to verify when selected is saved.
-// It includes selected even if discovery omitted it. Siblings must share its
-// package name, and test siblings are included only when selected is a test.
+// It always includes selected and adds same-package siblings, including tests
+// only for a test save. If its package clause cannot be read or parsed,
+// selected is the only file submitted to Gobra.
 func (s packageSources) filesForSave(selected string) []string {
 	files := []string{selected}
 	name := packageName(selected)
@@ -131,14 +153,15 @@ func withModule(ctx context.Context, dir string, files []string, module goModule
 }
 
 type goPackage struct {
-	Dir          string
-	Name         string
-	Module       goModule
-	GoFiles      []string
-	CgoFiles     []string
-	TestGoFiles  []string
-	XTestGoFiles []string
-	Error        *struct{ Err string }
+	Dir            string
+	Name           string
+	Module         goModule
+	GoFiles        []string
+	CgoFiles       []string
+	IgnoredGoFiles []string
+	TestGoFiles    []string
+	XTestGoFiles   []string
+	Error          *struct{ Err string }
 }
 
 type goModule struct{ Path, Dir string }
@@ -180,26 +203,41 @@ func (p goPackage) sourcePackage(path string) string {
 	return p.Name
 }
 
-func gobraFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var files []string
-	for _, entry := range entries {
-		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".gobra" {
-			files = append(files, entry.Name())
-		}
-	}
-	return files, nil
-}
-
+// packageName returns an empty name if the package clause cannot be read.
 func packageName(path string) string {
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if filepath.Ext(path) == ".gobra" {
+		return gobraPackageName(data)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), path, data, parser.PackageClauseOnly)
 	if err != nil {
 		return ""
 	}
 	return file.Name.Name
+}
+
+// Gobra allows pkgInvariant declarations before the package clause. Scan
+// past them without mistaking a comment or string for the package keyword.
+func gobraPackageName(data []byte) string {
+	var s scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("", -1, len(data)), data, nil, 0)
+	for {
+		_, tok, _ := s.Scan()
+		if tok == token.EOF {
+			return ""
+		}
+		if tok == token.PACKAGE {
+			break
+		}
+	}
+	_, tok, name := s.Scan()
+	if tok != token.IDENT {
+		return ""
+	}
+	return name
 }
 
 func isTest(name string) bool {

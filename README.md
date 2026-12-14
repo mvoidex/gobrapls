@@ -14,11 +14,27 @@ Run `gobrapls install` once to install GobraTools and Java. The Mage target inst
 gobrapls check
 gobrapls check ./internal/example
 gobrapls check ./internal/example/example.go
+gobrapls check ./...
+gobrapls check ./internal/...
 ```
 
-`check` runs Gobra once and prints its diagnostics. The exit code is zero on success and nonzero on failure. It uses the Java, Gobra and Z3 installed by `gobrapls install`.
+`check` defaults to the current directory. A path to a `.go` or `.gobra` file verifies just that file, including an explicit `_test.go` or `_test.gobra` file. A directory without markers selects its non-test sources.
 
-A directory selects the package's non-test sources. The default is the current directory. A path to a `.go` or `.gobra` file verifies just that file, including when the filename ends in `_test.go` or `_test.gobra`. Imports use the module root and its `specs/` directory in both cases.
+### Recursive verification
+
+Put `// +gobra` on its own line in each source you want to verify, including companion `.gobra` files and imported specifications. Place the marker before the package declaration.
+
+```go
+// +gobra
+
+package example
+```
+
+`gobrapls check ./...` checks marked packages in the current directory and its descendants. Use `gobrapls check ./internal/...` to limit the search to one subtree. Each directory and package name forms a separate verification, including packages made up entirely of `.gobra` files.
+
+For each package it checks directly, `gobrapls` selects files with the `gobra` build tag active. This excludes files with `//go:build !gobra`. Discovery skips tests, `vendor`, nested modules, `testdata` and names starting with `.` or `_`. A direct directory check uses the same selection when it finds a non-test marker, even if build constraints exclude every marked file.
+
+The CLI reports each verified package and warns on stderr about missing markers on annotated sources and build exclusions. It exits with a nonzero status on the first failure or when a recursive or marked directory check finds no eligible files.
 
 ### Zed
 
@@ -46,10 +62,14 @@ A directory selects the package's non-test sources. The default is the current d
 
 Files ending in `.gobra` use Tree-sitter highlighting and the Gobra server automatically. In `.go` files, `gobrapls` highlights individual tokens inside `//@ …`, `// @ …` and `/*@ … @*/` as you type. If a global `full` semantic token setting hides the colors in `.gobra`, set `languages.Gobra.semantic_tokens` to `combined` to keep Tree-sitter highlighting active.
 
-Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
+Saving a non-test file uses the same marker and build rules as a directory check for that package. Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
 
 ### Project-local Gobra specifications
 
-If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For example, put declarations for `example.org/lib/queue` under `specs/example.org/lib/queue/` in `.gobra` files with the library's package name. When invoking Gobra directly, add `specs` to the `-I` paths from the module root (or use an absolute path). Gobra loads the whole imported package from the first matching directory.
+If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For example, put declarations for `example.org/lib/queue` under `specs/example.org/lib/queue/` in `.gobra` files with the library's package name. When invoking Gobra directly, add `specs` to the `-I` paths from the module root (or use an absolute path).
+
+Gobra uses the first matching directory for each import. For marked packages the CLI passes `-o` to Gobra, which filters files in that directory by `// +gobra` alone. Leave the marker off files that should be excluded from an import, even if they have `//go:build !gobra`. Single-file checks and unmarked directory checks use the default import rules.
+
+The GobraTools v3.1.2 language server loads the entire imported package. Keep unsupported Go code out of imported specification directories for verification in Zed.
 
 [`specs/sync`](specs/sync) includes the `mutex.gobra` and `waitgroup.gobra` stubs from GobraTools v3.1.2 and adds a trusted specification for `sync.WaitGroup.Go`. It models one `Go` followed by `Wait`, not multiple concurrent submissions. See [`ExampleConnection_Run`](internal/example/example_test.go) for the callback proof and resource transfer.

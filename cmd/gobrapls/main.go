@@ -34,8 +34,8 @@ func run() error {
 	return flags.Run(
 		ctx,
 		flags.Cmd().Help("run LSP").Action(lspServe),
-		flags.Cmd("check").Args(flags.Path(&target, "path", "package directory or a single .go or .gobra file", ".")).
-			Help("verify a file or package (defaults to the current directory)").
+		flags.Cmd("check").Args(flags.Path(&target, "path", "directory, .go or .gobra file, or ./... for packages marked // +gobra", ".")).
+			Help("verify a file, package or subtree (defaults to the current directory)").
 			Action(func(ctx context.Context) error {
 				return runCheck(ctx, target)
 			}),

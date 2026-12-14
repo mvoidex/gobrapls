@@ -23,6 +23,9 @@ func (s *session) verifyOnSave(ctx context.Context, params message) error {
 		slog.Error("Cannot collect package files", "file", path, "error", err)
 		return nil
 	}
+	if len(pkg.Files) == 0 {
+		return nil
+	}
 	return s.scheduleVerification(pkg)
 }
 
