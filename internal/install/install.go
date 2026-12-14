@@ -35,9 +35,15 @@ func Locate() (Tools, error) {
 	return tools, nil
 }
 
-// Install provisions Java and GobraTools. On success it reports whether it
-// reused both. With reinstall, it always replaces the GobraTools bundle.
-func Install(ctx context.Context, reinstall bool) (bool, error) {
+// Options selects the GobraTools bundle for [Install].
+type Options struct {
+	Nightly   bool // Select the latest nightly instead of the bundled pin.
+	Reinstall bool // Force replacement, even for an older or identical version.
+}
+
+// Install provisions Java and GobraTools and reports whether it reused both.
+// With zero options, it keeps a working bundle or installs the pinned version.
+func Install(ctx context.Context, opts Options) (bool, error) {
 	l, err := locations()
 	if err != nil {
 		return false, err
@@ -57,8 +63,40 @@ func Install(ctx context.Context, reinstall bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	reusedBundle, err := l.ensureBundle(ctx, reinstall)
+	reusedBundle, err := l.ensureBundle(ctx, opts)
 	return reusedJava && reusedBundle, err
+}
+
+// UpdateResult reports the installed tags before and after a successful update.
+// Equal tags mean that no newer bundle was available on the requested channel.
+type UpdateResult struct {
+	Previous, Current string
+}
+
+// Update upgrades managed GobraTools without provisioning Java. It selects
+// numbered releases including previews, or nightly builds if nightly is true.
+func Update(ctx context.Context, nightly bool) (UpdateResult, error) {
+	l, err := locations()
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	lock, err := l.lock()
+	if errors.Is(err, os.ErrNotExist) {
+		return UpdateResult{}, errors.New("no managed GobraTools installation, run gobrapls install (use --reinstall for a manual installation)")
+	}
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	current, err := l.installedVersion()
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	active, err := l.updateBundle(ctx, current, nightly)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	return UpdateResult{Previous: current.tag, Current: active}, nil
 }
 
 // Uninstall removes managed GobraTools and restores a displaced manual bundle.
@@ -112,7 +150,7 @@ func (l layout) lock() (*os.File, error) {
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = dir.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("another gobrapls install or uninstall is running")
+			return nil, errors.New("another gobrapls install, update or uninstall is running")
 		}
 		return nil, err
 	}

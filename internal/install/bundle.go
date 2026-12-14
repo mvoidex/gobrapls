@@ -11,33 +11,90 @@ import (
 	"syscall"
 )
 
-func (l layout) ensureBundle(ctx context.Context, reinstall bool) (bool, error) {
+func (l layout) ensureBundle(ctx context.Context, opts Options) (bool, error) {
 	target, err := l.managedTarget()
 	if err != nil {
 		return false, err
 	}
-	prefix := "tools-" + release + "-" + runtime.GOARCH + "-"
-	already := !reinstall && l.reusableBundle(target, prefix)
-	if !already {
-		if err := l.replaceBundle(ctx, prefix); err != nil {
+	reuse := !opts.Reinstall && l.reusableBundle(target)
+	if !opts.Nightly {
+		if reuse {
+			return true, l.cleanOldBundles()
+		}
+		return false, l.installArchive(ctx, macArchives[runtime.GOARCH])
+	}
+	var current version
+	if reuse {
+		current, err = bundleVersion(target)
+		if err != nil {
 			return false, err
 		}
 	}
-	return already, l.cleanOldBundles()
+	active, err := l.updateBundle(ctx, current, true)
+	return err == nil && active == current.tag, err
 }
 
-// Manual installations have no managed version to compare with the release prefix.
-func (l layout) reusableBundle(target, prefix string) bool {
-	if target != "" && !strings.HasPrefix(filepath.Base(target), prefix) {
+// A plain install preserves updates and working manual installations.
+func (l layout) reusableBundle(target string) bool {
+	if target != "" && !strings.Contains(filepath.Base(target), "-"+runtime.GOARCH+"-") {
 		return false
 	}
 	_, err := locateBundle(l.root)
 	return err == nil
 }
 
+func (l layout) installedVersion() (version, error) {
+	if _, err := locateBundle(l.root); err != nil {
+		return version{}, fmt.Errorf("GobraTools are missing or incomplete, run gobrapls install: %w", err)
+	}
+	target, err := l.managedTarget()
+	if err != nil {
+		return version{}, err
+	}
+	return bundleVersion(target)
+}
+
+// Only decode a target identified by managedTarget. Nightly tags contain
+// hyphens, so the complete architecture segment delimits the version.
+func bundleVersion(target string) (version, error) {
+	if target == "" {
+		return version{}, errors.New("GobraTools were installed manually, run gobrapls install --reinstall to manage them")
+	}
+	name := strings.TrimPrefix(filepath.Base(target), "tools-")
+	tag, suffix, ok := strings.Cut(name, "-"+runtime.GOARCH+"-")
+	v, valid := parseVersion(tag)
+	if !ok || suffix == "" || !valid {
+		return version{}, fmt.Errorf("unrecognized GobraTools installation %s, run gobrapls install --reinstall", target)
+	}
+	return v, nil
+}
+
+// updateBundle returns the active tag, including when no upgrade was needed.
+func (l layout) updateBundle(ctx context.Context, current version, nightly bool) (string, error) {
+	archive, err := availableUpdate(ctx, current, nightly)
+	if err != nil {
+		return "", err
+	}
+	if archive.tag == "" {
+		return current.tag, l.cleanOldBundles()
+	}
+	return archive.tag, l.installArchive(ctx, archive)
+}
+
+func (l layout) installArchive(ctx context.Context, archive toolArchive) error {
+	if err := l.replaceBundle(ctx, archive); err != nil {
+		return fmt.Errorf("install GobraTools %s: %w", archive.tag, err)
+	}
+	if err := l.cleanOldBundles(); err != nil {
+		return fmt.Errorf("GobraTools %s is active, but cleanup failed: %w", archive.tag, err)
+	}
+	return nil
+}
+
 // A successful publish transfers the prepared directory to the public link.
 // A later failure pruning old versions must leave this directory in place.
-func (l layout) replaceBundle(ctx context.Context, prefix string) (err error) {
+func (l layout) replaceBundle(ctx context.Context, archive toolArchive) (err error) {
+	prefix := "tools-" + archive.tag + "-" + runtime.GOARCH + "-"
 	bundle, err := os.MkdirTemp(l.state, prefix)
 	if err != nil {
 		return err
@@ -47,7 +104,10 @@ func (l layout) replaceBundle(ctx context.Context, prefix string) (err error) {
 			err = errors.Join(err, os.RemoveAll(bundle))
 		}
 	}()
-	if err := downloadTools(ctx, bundle); err != nil {
+	if err := archive.download(ctx, bundle); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return l.publish(bundle)

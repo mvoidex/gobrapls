@@ -28,7 +28,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var reinstall bool
+	var opts install.Options
+	nightly := flags.Flag(&opts.Nightly, "nightly", "use the latest GobraTools nightly")
+	reinstall := flags.Flag(&opts.Reinstall, "reinstall", "force GobraTools replacement")
 	var target string
 
 	return flags.Run(
@@ -39,10 +41,15 @@ func run() error {
 			Action(func(ctx context.Context) error {
 				return runCheck(ctx, target)
 			}),
-		flags.Cmd("install").Flags(flags.Flag(&reinstall, "reinstall", "force install")).
+		flags.Cmd("install").Flags(nightly, reinstall).
 			Help("install dependencies (Java, GobraTools)").
 			Action(func(ctx context.Context) error {
-				return runInstall(ctx, reinstall)
+				return runInstall(ctx, opts)
+			}),
+		flags.Cmd("update").Flags(nightly).
+			Help("update GobraTools to the latest numbered release, including previews").
+			Action(func(ctx context.Context) error {
+				return runUpdate(ctx, opts.Nightly)
 			}),
 		flags.Cmd("uninstall").Help("remove dependencies").Action(runUninstall),
 	)
@@ -64,8 +71,8 @@ func lspServe(ctx context.Context) error {
 	return relay.Run(ctx, tools)
 }
 
-func runInstall(ctx context.Context, reinstall bool) error {
-	already, err := install.Install(ctx, reinstall)
+func runInstall(ctx context.Context, opts install.Options) error {
+	already, err := install.Install(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("installation failed: %w", err)
 	}
@@ -75,6 +82,19 @@ func runInstall(ctx context.Context, reinstall bool) error {
 		return nil
 	}
 	fmt.Println("✅ GobraTools and Java installed.")
+	return nil
+}
+
+func runUpdate(ctx context.Context, nightly bool) error {
+	result, err := install.Update(ctx, nightly)
+	if err != nil {
+		return fmt.Errorf("update failed: %w", err)
+	}
+	if result.Previous == result.Current {
+		fmt.Printf("⏩ No newer GobraTools available. Keeping %s.\n", result.Current)
+		return nil
+	}
+	fmt.Printf("✅ GobraTools updated from %s to %s.\n", result.Previous, result.Current)
 	return nil
 }
 

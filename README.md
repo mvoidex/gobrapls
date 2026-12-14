@@ -6,7 +6,25 @@ mage install
 
 ## Usage
 
-Run `gobrapls install` once to install GobraTools and Java. The Mage target installs the `gobrapls` executable in `~/.local/bin`. Both the CLI and the language server use `go` from `PATH` to locate the module and its sources.
+The Mage target installs the `gobrapls` executable in `~/.local/bin`. Both the CLI and the language server use `go` from `PATH` to locate the module and its sources.
+
+### GobraTools on macOS
+
+Run `gobrapls install` once to provision Java through Homebrew and install GobraTools for Apple Silicon or Intel. Use `gobrapls install --nightly` to start with a nightly build.
+
+| Command | Behavior |
+|---|---|
+| `gobrapls install` | Keep a working installation or install the pinned [GobraTools v3.1.2 pre-release](https://github.com/viperproject/gobra-ide/releases/tag/v3.1.2). |
+| `gobrapls update` | Look for a newer numbered release (`vX.Y.Z`), including previews. |
+| `gobrapls update --nightly` | Look for a newer nightly build (`v-YYYY-MM-DD-HHMM`). |
+| `gobrapls install --reinstall` | Force a fresh copy of the pin, including a deliberate rollback. Add `--nightly` to force the latest nightly instead. |
+| `gobrapls uninstall` | Remove managed tools, restore a backed-up manual installation and remove Java if installed by `gobrapls`. |
+
+`update` only changes GobraTools. It leaves Java and the `gobrapls` executable alone. The channel is chosen per command. Numbered releases are compared numerically, nightlies by their UTC tags. When switching channels, the nightly timestamp is compared with the numbered release's publication time to the minute. An equal or older candidate leaves the current version in place and exits successfully. Checks and editor startup never look for updates.
+
+Archives come from [Gobra-IDE releases](https://github.com/viperproject/gobra-ide/releases). The installer checks the SHA-256 digest before unpacking. A manual installation at `~/.local/share/gobra` is preserved by default. To switch it to managed updates, run `gobrapls install --reinstall` once.
+
+Restart the language server in Zed after replacing the tools. The December 14, 2026 nightly requires `spec Task` for the callback contract in [`specs/sync/go.gobra`](specs/sync/go.gobra). Use the pinned version to verify this repository's `func Task` declaration.
 
 ### Command line
 
@@ -72,4 +90,4 @@ Gobra uses the first matching directory for each import. For marked packages the
 
 The GobraTools v3.1.2 language server loads the entire imported package. Keep unsupported Go code out of imported specification directories for verification in Zed.
 
-[`specs/sync`](specs/sync) includes the `mutex.gobra` and `waitgroup.gobra` stubs from GobraTools v3.1.2 and adds a trusted specification for `sync.WaitGroup.Go`. It models one `Go` followed by `Wait`, not multiple concurrent submissions. See [`ExampleConnection_Run`](internal/example/example_test.go) for the callback proof and resource transfer.
+[`specs/sync`](specs/sync) adapts the `mutex.gobra` and `waitgroup.gobra` stubs from GobraTools v3.1.2. The pure methods `LockInv` and `WaitMode` require any positive share of their respective predicates. The trusted specification for `sync.WaitGroup.Go` models a single `Go` followed by `Wait`. See [`ExampleConnection_Run`](internal/example/example_test.go) for the callback proof and resource transfer.

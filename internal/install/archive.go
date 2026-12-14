@@ -12,40 +12,38 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
 
-const release = "v3.1.2"
+const pinnedRelease = "v3.1.2"
 
 type toolArchive struct {
-	name, digest string
+	tag, name, digest string
 }
 
 // Digests published with the corresponding viperproject/gobra-ide release assets.
 var macArchives = map[string]toolArchive{
-	"arm64": {"GobraToolsMacARM.zip", "267497125516d1f5397e499773bb553e8cd454dad6b5cad791128d9e388c024d"},
-	"amd64": {"GobraToolsMac.zip", "be041f5998d9c5dad660db6830808421becf5c600bd7beb06ce8faa06422a3b9"},
+	"arm64": {pinnedRelease, "GobraToolsMacARM.zip", "267497125516d1f5397e499773bb553e8cd454dad6b5cad791128d9e388c024d"},
+	"amd64": {pinnedRelease, "GobraToolsMac.zip", "be041f5998d9c5dad660db6830808421becf5c600bd7beb06ce8faa06422a3b9"},
 }
 
-func downloadTools(ctx context.Context, dest string) error {
-	asset := macArchives[runtime.GOARCH]
-	body, err := asset.open(ctx)
+func (a toolArchive) download(ctx context.Context, dest string) error {
+	body, err := a.open(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = body.Close() }()
-	return asset.unpack(ctx, dest, body)
+	return a.unpack(ctx, dest, body)
 }
 
 func (a toolArchive) open(ctx context.Context) (io.ReadCloser, error) {
-	url := "https://github.com/viperproject/gobra-ide/releases/download/" + release + "/" + a.name
+	url := "https://github.com/viperproject/gobra-ide/releases/download/" + a.tag + "/" + a.name
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("Downloading GobraTools", "release", release, "archive", a.name)
+	slog.Info("Downloading GobraTools", "release", a.tag, "archive", a.name)
 	client := http.Client{Timeout: 10 * time.Minute}
 	res, err := client.Do(req)
 	if err != nil {
