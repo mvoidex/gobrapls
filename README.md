@@ -1,46 +1,59 @@
-## Installation
+# gobrapls
+
+`gobrapls` is a command-line tool and language server for formally verifying Go code with [Gobra](https://github.com/viperproject/gobra). Write contracts in Go comments or in companion `.gobra` files.
+
+- [Command line](#command-line) — verify a file, a package or a directory tree.
+- [Zed](#zed) — highlight annotations, check packages on save, inspect contracts and navigate between declarations and uses.
+- [Project-local specifications](#project-local-specifications) — describe the guarantees of external packages without modifying their source code.
+
+## Installation on macOS
+
+On Apple Silicon and Intel Macs, use Go 1.26.5 or later and [Mage](https://magefile.org/) to build `gobrapls`. The installer uses [Homebrew](https://brew.sh/) for Java.
+
+Add `~/.local/bin` to your `PATH` and run these commands from the repository root.
 
 ```nu
 mage install
+gobrapls install
 ```
 
-## Usage
+- `mage install` builds `gobrapls` and copies it to `~/.local/bin/gobrapls`.
+- `gobrapls install` sets up `openjdk@21` and installs the [GobraTools v3.1.2 pre-release](https://github.com/viperproject/gobra-ide/releases/tag/v3.1.2) for your architecture at `~/.local/share/gobra`. It reuses working installations.
 
-The Mage target installs the `gobrapls` executable in `~/.local/bin`. Both the CLI and the language server use `go` from `PATH` to locate the module and its sources.
+Both the CLI and the language server use `go` from `PATH` to locate packages and modules. GobraTools includes the Scala compiler for editor navigation.
 
-### GobraTools on macOS
+## Command line
 
-Run `gobrapls install` once to provision Java through Homebrew and install GobraTools for Apple Silicon or Intel. Use `gobrapls install --nightly` to start with a nightly build.
-
-| Command | Behavior |
-|---|---|
-| `gobrapls install` | Keep a working installation or install the pinned [GobraTools v3.1.2 pre-release](https://github.com/viperproject/gobra-ide/releases/tag/v3.1.2). |
-| `gobrapls update` | Look for a newer numbered release (`vX.Y.Z`), including previews. |
-| `gobrapls update --nightly` | Look for a newer nightly build (`v-YYYY-MM-DD-HHMM`). |
-| `gobrapls install --reinstall` | Force a fresh copy of the pin, including a deliberate rollback. Add `--nightly` to force the latest nightly instead. |
-| `gobrapls uninstall` | Remove managed tools, restore a backed-up manual installation and remove Java if installed by `gobrapls`. |
-
-`update` only changes GobraTools. It leaves Java and the `gobrapls` executable alone. The channel is chosen per command. Numbered releases are compared numerically, nightlies by their UTC tags. When switching channels, the nightly timestamp is compared with the numbered release's publication time to the minute. An equal or older candidate leaves the current version in place and exits successfully. Checks and editor startup never look for updates.
-
-Archives come from [Gobra-IDE releases](https://github.com/viperproject/gobra-ide/releases). The installer checks the SHA-256 digest before unpacking. A manual installation at `~/.local/share/gobra` is preserved by default. To switch it to managed updates, run `gobrapls install --reinstall` once.
-
-Restart the language server in Zed after replacing the tools. The December 14, 2026 nightly requires `spec Task` for the callback contract in [`specs/sync/go.gobra`](specs/sync/go.gobra). Use the pinned version to verify this repository's `func Task` declaration.
-
-### Command line
+From the repository root, verify the [example package](internal/example).
 
 ```nu
-gobrapls check
 gobrapls check ./internal/example
-gobrapls check ./internal/example/example.go
-gobrapls check ./...
-gobrapls check ./internal/...
 ```
 
-`check` defaults to the current directory. A path to a `.go` or `.gobra` file verifies just that file, including an explicit `_test.go` or `_test.gobra` file. A directory without markers selects its non-test sources.
+A successful check prints `Verified package example` followed by the package directory. One of the contracts Gobra checks is [`Connection.Close`](internal/example/example.go). It requires an open connection and guarantees that it is closed on return.
 
-### Recursive verification
+```go
+// @ preserves conn != nil && acc(&conn.open)
+// @ requires conn.open == true
+// @ ensures conn.open == false
+func (conn *Connection) Close() {
+	conn.open = false
+}
+```
 
-Put `// +gobra` on its own line in each source you want to verify, including companion `.gobra` files and imported specifications. Place the marker before the package declaration.
+Without the assignment, Gobra reports that it cannot prove the `ensures` clause.
+
+| Command | Scope |
+|---|---|
+| `gobrapls check` | The current directory. |
+| `gobrapls check ./internal/example` | A specific directory. |
+| `gobrapls check ./internal/example/example.go` | One `.go` or `.gobra` file, including a test file. No marker required. |
+| `gobrapls check ./...` | Marked packages in the current directory and its descendants. |
+| `gobrapls check ./internal/...` | Marked packages under `internal/`. |
+
+### Selecting files with `// +gobra`
+
+Use `// +gobra` to choose which files to verify together. Put the marker on its own line before `package` in every selected file, including `.gobra` companions and [imported specifications](#project-local-specifications).
 
 ```go
 // +gobra
@@ -48,16 +61,20 @@ Put `// +gobra` on its own line in each source you want to verify, including com
 package example
 ```
 
-`gobrapls check ./...` checks marked packages in the current directory and its descendants. Use `gobrapls check ./internal/...` to limit the search to one subtree. Each directory and package name forms a separate verification, including packages made up entirely of `.gobra` files.
+A directory check includes all non-test sources by default. Once a non-test file has the marker, only marked files are eligible.
 
-For each package it checks directly, `gobrapls` selects files with the `gobra` build tag active. This excludes files with `//go:build !gobra`. Discovery skips tests, `vendor`, nested modules, `testdata` and names starting with `.` or `_`. A direct directory check uses the same selection when it finds a non-test marker, even if build constraints exclude every marked file.
+Recursive checks always require markers. They skip tests, `vendor`, `testdata`, nested modules and names beginning with `.` or `_`.
 
-The CLI reports each verified package and warns on stderr about missing markers on annotated sources and build exclusions. It exits with a nonzero status on the first failure or when a recursive or marked directory check finds no eligible files.
+`gobrapls` groups marked files by directory and package name. A package can consist entirely of `.gobra` files. Go build constraints apply with the `gobra` tag enabled, so `//go:build !gobra` excludes a file.
 
-### Zed
+For marked packages, the CLI lists each verified package and warns on stderr about annotated files missing the marker and marked files excluded by build constraints. `check` exits with a nonzero status on the first failure or when a recursive or marked directory check finds no eligible files.
 
-1. Open the command palette with `Cmd-Shift-P`, run `zed: install dev extension`, and select the [editors/zed](editors/zed) directory from this checkout. Keep that directory available to Zed. It contains the compiled LSP adapter. Zed downloads and builds the pinned Tree-sitter grammar on first install, fetching its WASI SDK as needed.
-2. Open the Go project you want to verify. Run `zed: open project settings file` and add `gobrapls` after `gopls` in the Go language servers in `.zed/settings.json`. This gives Gobra tokens priority inside annotations when both servers highlight a comment. Use `combined` semantic tokens for Go to overlay annotation highlighting on Go syntax.
+## Zed
+
+The [Zed extension](editors/zed) recognizes `.gobra` files automatically. Go projects opt in to annotation support through their language server settings.
+
+1. Press `Cmd-Shift-P`, run `zed: install dev extension` and select `editors/zed` from this checkout. Keep the directory available to Zed. On first install, Zed downloads and builds the Tree-sitter grammar.
+2. In your Go project, run `zed: open project settings file` and merge these settings into `.zed/settings.json`.
 
    ```json
    {
@@ -70,34 +87,59 @@ The CLI reports each verified package and warns on stderr about missing markers 
    }
    ```
 
-3. Save an annotated `.go` file to verify its package. For example, add this function to a Go file in a package you use for testing. Gobra reports a failed assertion on save. Change `false` to `true` and save again to clear it.
+Placing `gobrapls` after `gopls` gives Gobra highlighting priority inside `//@ …`, `// @ …` and `/*@ … @*/` annotations. The `combined` setting keeps Go syntax highlighting visible.
 
-   ```go
-   func checkGobra() {
-       //@ assert false
-   }
-   ```
+### Verification and navigation
 
-Files ending in `.gobra` use Tree-sitter highlighting and the Gobra server automatically. In `.go` files, `gobrapls` highlights individual tokens inside `//@ …`, `// @ …` and `/*@ … @*/` as you type. If a global `full` semantic token setting hides the colors in `.gobra`, set `languages.Gobra.semantic_tokens` to `combined` to keep Tree-sitter highlighting active.
+Saving a source file checks its package using the directory rules above. Saving a test file includes the other sources and tests in the same directory and package.
 
-Saving a non-test file uses the same marker and build rules as a directory check for that package. Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
+The extension provides navigation for functions, methods and predicates in `.gobra` files and Go annotations. `gopls` handles ordinary Go code.
 
-#### Navigating Gobra code
+| Action | Result |
+|---|---|
+| Hover | Shows the signature and contract. |
+| Go to Definition | Opens the declaration in a source file or imported specification. |
+| Find All References | Lists uses in the checked package. For shared specifications, it searches the most recently indexed package that uses the declaration. |
 
-After upgrading `gobrapls` with `mage install`, restart the language server in Zed. Save a source file and wait for its package check to finish. In `.gobra` files and Go annotations you can hover over a function, method or predicate to see its signature and contracts, go to its definition, or find its references in the checked package. Ordinary Go positions stay with `gopls`.
+Navigation requires a saved, type-checked package. A failed proof still allows navigation. Unsaved edits hide results for affected packages. After changing a specification, save a file in the importing package to refresh its results.
 
-Try saving [example_test.go](internal/example/example_test.go) with the pinned tools. Go to the definition of `sync.Task` in the proof to open [its specification](specs/sync/go.gobra). Find references on the `openConn` declaration to see the seven uses in that package.
+### Troubleshooting
 
-Navigation works after a failed proof if the package still type-checks. Unsaved edits hide results for affected packages. After changing an imported specification, save a file in the importing package to refresh its results. For a shared specification, references come from the most recently indexed package that uses the declaration. Gobra rewrites Go annotations before parsing, so an identifier moved by a rewrite may have no matching editor position.
+The extension runs `gobrapls` without arguments to start the language server over stdio. To inspect errors, run `dev: open language server logs` and select `gobrapls`.
 
-The binary includes a small Scala service compiled at server startup by GobraTools. This adds startup time and needs no separate Scala installation. If the installed tools cannot launch the service, `gobrapls` logs a warning and starts the standard server with verification and highlighting.
+- If the executable is missing, check the project's `PATH` and `~/.local/bin/gobrapls`. Zed searches in that order.
+- If a global `full` setting hides Tree-sitter highlighting in `.gobra` files, set `languages.Gobra.semantic_tokens` to `combined`.
+- If a particular identifier has no navigation result, Gobra may have moved it while translating a Go annotation.
+- If GobraTools cannot start the navigation service, `gobrapls` logs a warning and starts the standard server with verification and highlighting.
 
-### Project-local Gobra specifications
+## Project-local specifications
 
-If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For example, put declarations for `example.org/lib/queue` under `specs/example.org/lib/queue/` in `.gobra` files with the library's package name. When invoking Gobra directly, add `specs` to the `-I` paths from the module root (or use an absolute path).
+Create a `specs/` directory next to `go.mod` and mirror each package's import path inside it. For example, declare the contracts for `example.org/lib/queue` in `specs/example.org/lib/queue/queue.gobra` with `package queue`.
 
-Gobra uses the first matching directory for each import. For marked packages the CLI passes `-o` to Gobra, which filters files in that directory by `// +gobra` alone. Leave the marker off files that should be excluded from an import, even if they have `//go:build !gobra`. Single-file checks and unmarked directory checks use the default import rules.
+`gobrapls` adds the module root and then `specs/` to Gobra's import paths. Gobra uses the first matching directory. When running Gobra directly from the module root, include `specs` in its `-I` paths.
 
-The GobraTools v3.1.2 language server loads the entire imported package. Keep unsupported Go code out of imported specification directories for verification in Zed.
+| Check | How Gobra selects imported files |
+|---|---|
+| Marked packages on the CLI | `-o` selects files by `// +gobra` alone. Even a file with `//go:build !gobra` is included if marked. |
+| Single files and unmarked directories on the CLI | Gobra uses its default import rules. |
+| Verification in Zed with GobraTools v3.1.2 | Gobra loads the entire imported package. Keep unsupported Go code out of specification directories. |
 
-[`specs/sync`](specs/sync) adapts the `mutex.gobra` and `waitgroup.gobra` stubs from GobraTools v3.1.2. The pure methods `LockInv` and `WaitMode` require any positive share of their respective predicates. The trusted specification for `sync.WaitGroup.Go` models a single `Go` followed by `Wait`. See [`ExampleConnection_Run`](internal/example/example_test.go) for the callback proof and resource transfer.
+The examples in [`specs/fmt`](specs/fmt) and [`specs/sync`](specs/sync) provide contracts for standard library packages. The `sync` specifications adapt GobraTools' mutex and wait group stubs. In [`ExampleConnection_Run`](internal/example/example_test.go), the [`sync.Task` contract](specs/sync/go.gobra) lets Gobra prove that the caller regains ownership of the connection after a single `WaitGroup.Go` call followed by `Wait`.
+
+## Managing GobraTools
+
+`gobrapls` checks for updates only on request. Zed picks up changes to GobraTools when the language server restarts.
+
+| Command | Effect |
+|---|---|
+| `gobrapls install --nightly` | Set up Java and install the latest nightly on a fresh machine. |
+| `gobrapls update` | Upgrade to a newer numbered release, including pre-releases. |
+| `gobrapls update --nightly` | Upgrade to a newer nightly build. |
+| `gobrapls install --reinstall` | Replace the current bundle with the pinned version, even if this downgrades it. Add `--nightly` to force the latest nightly. |
+| `gobrapls uninstall` | Remove managed GobraTools, restore any backed-up manual installation and remove Java only if `gobrapls` installed it. |
+
+`update` only changes GobraTools. The choice of channel applies to a single command. When switching channels, `gobrapls` compares the nightly's UTC timestamp with the numbered release's publication time to the minute. If no newer build is available, `update` succeeds without changing the installation.
+
+The installer checks the SHA-256 digest of each archive from [Gobra-IDE releases](https://github.com/viperproject/gobra-ide/releases). For a manual installation, `gobrapls install --reinstall` backs up the original and enables managed updates.
+
+The [`sync.Task` specification](specs/sync/go.gobra) targets the pinned release. Nightly builds that use `spec` for closure contracts require `spec Task` in place of `func Task`.
