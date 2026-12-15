@@ -82,6 +82,16 @@ Files ending in `.gobra` use Tree-sitter highlighting and the Gobra server autom
 
 Saving a non-test file uses the same marker and build rules as a directory check for that package. Saving a test file verifies it together with the other sources and tests that share its directory and package name. The extension finds the executable on the worktree's `PATH` or at `~/.local/bin/gobrapls`. To inspect startup errors and diagnostics, run `dev: open language server logs` and select `gobrapls`.
 
+#### Navigating Gobra code
+
+After upgrading `gobrapls` with `mage install`, restart the language server in Zed. Save a source file and wait for its package check to finish. In `.gobra` files and Go annotations you can hover over a function, method or predicate to see its signature and contracts, go to its definition, or find its references in the checked package. Ordinary Go positions stay with `gopls`.
+
+Try saving [example_test.go](internal/example/example_test.go) with the pinned tools. Go to the definition of `sync.Task` in the proof to open [its specification](specs/sync/go.gobra). Find references on the `openConn` declaration to see the seven uses in that package.
+
+Navigation works after a failed proof if the package still type-checks. Unsaved edits hide results for affected packages. After changing an imported specification, save a file in the importing package to refresh its results. For a shared specification, references come from the most recently indexed package that uses the declaration. Gobra rewrites Go annotations before parsing, so an identifier moved by a rewrite may have no matching editor position.
+
+The binary includes a small Scala service compiled at server startup by GobraTools. This adds startup time and needs no separate Scala installation. If the installed tools cannot launch the service, `gobrapls` logs a warning and starts the standard server with verification and highlighting.
+
 ### Project-local Gobra specifications
 
 If `specs/` exists next to the nearest `go.mod`, `gobrapls` adds it to Gobra's import roots. For example, put declarations for `example.org/lib/queue` under `specs/example.org/lib/queue/` in `.gobra` files with the library's package name. When invoking Gobra directly, add `specs` to the `-I` paths from the module root (or use an absolute path).

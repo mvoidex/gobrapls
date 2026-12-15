@@ -2,6 +2,7 @@ package relay
 
 import (
 	"go/token"
+	"iter"
 	"strings"
 	"text/scanner"
 	"unicode/utf16"
@@ -35,7 +36,9 @@ func annotationTokens(text string) []int {
 		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	}
 	encoder := tokenEncoder{source: text, data: []int{}}
-	scanAnnotations(text, encoder.add)
+	for start, body := range annotations(text) {
+		scanAnnotation(body, start, encoder.add)
+	}
 	return encoder.data
 }
 
@@ -45,15 +48,18 @@ type annotationToken struct {
 	kind, modifiers int
 }
 
-func scanAnnotations(source string, emit func(annotationToken)) {
-	s := newScanner(source)
-	for kind := s.Scan(); kind != scanner.EOF; kind = s.Scan() {
-		if kind != scanner.Comment {
-			continue
-		}
-		start, body := annotationBody(s.TokenText())
-		if body != "" {
-			scanAnnotation(body, s.Offset+start, emit)
+// annotations yields each Gobra comment body at its byte offset in source.
+func annotations(source string) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
+		s := newScanner(source)
+		for kind := s.Scan(); kind != scanner.EOF; kind = s.Scan() {
+			if kind != scanner.Comment {
+				continue
+			}
+			start, body := annotationBody(s.TokenText())
+			if body != "" && !yield(s.Offset+start, body) {
+				return
+			}
 		}
 	}
 }

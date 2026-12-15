@@ -4,9 +4,11 @@ package relay
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
@@ -25,16 +27,12 @@ const (
 
 // Run starts a Gobra server and relays the editor's LSP session over stdio.
 func Run(ctx context.Context, tools install.Tools) error {
-	stdout, cleanup, err := gobra.Pipe(ctx, tools.Java, "-jar", tools.Server, "--port", "0")
+	port, cleanup, err := startServer(ctx, tools)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	port, err := waitPort(ctx, stdout, time.Minute)
-	if err != nil {
-		return err
-	}
 	conn, disconnect, err := dialServer(ctx, port)
 	if err != nil {
 		return err
@@ -46,6 +44,35 @@ func Run(ctx context.Context, tools install.Tools) error {
 		documents: make(goDocuments),
 	}
 	return s.serve(ctx, os.Stdin, conn)
+}
+
+//go:embed navigation.scala
+var navigationSource string
+
+// Compile against the installed GobraTools API using its bundled Scala runner.
+// Fall back before exchanging any editor messages if the API has changed.
+func startServer(ctx context.Context, tools install.Tools) (string, func(), error) {
+	port, cleanup, err := launchServer(ctx, tools.Java, "-Djava.io.tmpdir=.", "-cp", tools.Server,
+		"scala.tools.nsc.MainGenericRunner", "-usejavacp", "-e", navigationSource)
+	if err == nil || ctx.Err() != nil {
+		return port, cleanup, err
+	}
+	slog.Warn("Starting Gobra without navigation", "error", err)
+	return launchServer(ctx, tools.Java, "-jar", tools.Server, "--port", "0")
+}
+
+// launchServer transfers ownership of the process to the caller on success.
+func launchServer(ctx context.Context, java string, args ...string) (string, func(), error) {
+	stdout, cleanup, err := gobra.Pipe(ctx, java, args...)
+	if err != nil {
+		return "", nil, err
+	}
+	port, err := waitPort(ctx, stdout, time.Minute)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return port, cleanup, nil
 }
 
 // waitPort forwards other stdout lines to stderr for the life of the process.
@@ -181,10 +208,8 @@ func object(parent message, key string) message {
 func (s *session) fromEditor(ctx context.Context, msg message) error {
 	method, _ := msg["method"].(string)
 	params, _ := msg["params"].(message)
-	if method == "textDocument/semanticTokens/full" {
-		return writeMessage(s.editor, message{
-			"jsonrpc": "2.0", "id": msg["id"], "result": s.documents.tokens(params),
-		})
+	if result, ok := s.documents.localResult(method, params); ok {
+		return writeMessage(s.editor, message{"jsonrpc": "2.0", "id": msg["id"], "result": result})
 	}
 	// Namespace client string IDs (and their cancellations). Numeric IDs pass
 	// through. Server-initiated requests and their responses use the other direction.

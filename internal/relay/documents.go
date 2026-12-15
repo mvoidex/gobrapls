@@ -16,13 +16,39 @@ type goBuffer struct {
 	synced bool
 }
 
-func (docs goDocuments) tokens(params message) any {
+// localResult returns true when the relay should reply without forwarding.
+// For ordinary Go positions an empty answer leaves navigation to gopls.
+func (docs goDocuments) localResult(method string, params message) (any, bool) {
 	doc, _ := params["textDocument"].(message)
 	uri, _ := doc["uri"].(string)
-	if buf := docs[uri]; buf.synced {
-		return message{"data": annotationTokens(buf.text)}
+	switch method {
+	case "textDocument/semanticTokens/full":
+		if buf := docs[uri]; buf.synced {
+			return message{"data": annotationTokens(buf.text)}, true
+		}
+		return nil, true
+	case "textDocument/hover", "textDocument/definition", "textDocument/references":
+		if !strings.HasSuffix(uri, ".gobra") && !docs[uri].inAnnotation(params["position"]) {
+			return nil, true
+		}
 	}
-	return nil
+	return nil, false
+}
+
+func (buf goBuffer) inAnnotation(position any) bool {
+	if !buf.synced || !strings.ContainsRune(buf.text, '@') {
+		return false
+	}
+	offset, ok := editOffset(buf.text, position)
+	if !ok {
+		return false
+	}
+	for start, body := range annotations(buf.text) {
+		if offset < start+len(body) {
+			return start <= offset
+		}
+	}
+	return false
 }
 
 func (docs goDocuments) update(method string, params message) {
